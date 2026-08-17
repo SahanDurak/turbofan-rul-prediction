@@ -28,7 +28,6 @@ mlruns/
 mlartifacts/
 
 # DVC
-/data
 .dvc/tmp
 .dvc/cache
 
@@ -44,3 +43,4 @@ Thumbs.db
 # Env variables
 .env
 .env.local
+!data/**/*.dvc
