@@ -45,8 +45,14 @@ def predict_pairs(model, X_t, X_next):
     return preds[:n], preds[n:]
 
 
-def evaluate_pairs(model, X_t, X_next, y_t):
-    """Return RMSE and monotonicity metrics on a set of window pairs."""
+def evaluate_pairs(model, X_t, X_next, y_t, tol: float = 1.0):
+    """Return RMSE and monotonicity metrics on a set of window pairs.
+
+    A violation only counts if the predicted RUL rises by more than `tol`
+    cycles — tiny jitter (e.g. +0.1 on the 125 plateau) is ignored.
+    The degradation-zone rate only looks at pairs where true RUL < RUL_CLIP,
+    i.e. where the engine is actually wearing out.
+    """
     model.eval()
     with torch.no_grad():
         p_t, p_next = predict_pairs(model, X_t, X_next)
@@ -54,9 +60,13 @@ def evaluate_pairs(model, X_t, X_next, y_t):
 
     rmse = float(np.sqrt(mean_squared_error(y_t, p_t)))
     increase = p_next - p_t
-    violation_rate = float((increase > 0).mean())          # share of pairs where RUL goes up
-    violation_mean = float(np.maximum(increase, 0).mean())  # average size of the increase
-    return rmse, violation_rate, violation_mean
+    violations = increase > tol
+    degr = y_t < RUL_CLIP
+
+    violation_rate = float(violations.mean())
+    violation_rate_degr = float(violations[degr].mean())
+    violation_mean = float(np.maximum(increase, 0).mean())
+    return rmse, violation_rate, violation_rate_degr, violation_mean
 
 
 def main(lambda_mono: float, seed: int):
@@ -124,16 +134,17 @@ def main(lambda_mono: float, seed: int):
                 n_batches += 1
 
             train_mse, train_mono = mse_sum / n_batches, mono_sum / n_batches
-            val_rmse, val_viol_rate, val_viol_mean = evaluate_pairs(model, Xt_va_t, Xn_va_t, yt_va)
+            val_rmse, val_viol_rate, val_viol_degr, val_viol_mean = evaluate_pairs(model, Xt_va_t, Xn_va_t, yt_va)
 
             print(
                 f"Epoch {epoch:2d} | train_mse={train_mse:7.2f} | train_mono={train_mono:6.3f} | "
-                f"val_rmse={val_rmse:5.2f} | val_violations={val_viol_rate:5.1%}"
+                f"val_rmse={val_rmse:5.2f} | val_viol={val_viol_rate:5.1%} | degr_viol={val_viol_degr:5.1%}"
             )
             mlflow.log_metrics({
                 "train_mse": train_mse, "train_mono_penalty": train_mono,
                 "val_rmse": val_rmse, "val_violation_rate": val_viol_rate,
                 "val_violation_mean": val_viol_mean,
+                "val_violation_rate_degr": val_viol_degr,
             }, step=epoch)
 
             if val_rmse < best_val_rmse:
@@ -147,7 +158,7 @@ def main(lambda_mono: float, seed: int):
 
         # 5. Final evaluation with best model
         model.load_state_dict(best_state)
-        _, val_viol_rate, val_viol_mean = evaluate_pairs(model, Xt_va_t, Xn_va_t, yt_va)
+        _, val_viol_rate, val_viol_degr, val_viol_mean = evaluate_pairs(model, Xt_va_t, Xn_va_t, yt_va)
         model.eval()
         with torch.no_grad():
             test_preds = model(X_test_t).cpu().numpy()
@@ -159,6 +170,7 @@ def main(lambda_mono: float, seed: int):
         mlflow.log_metrics({
             "best_epoch": best_epoch, "best_val_rmse": best_val_rmse,
             "best_val_violation_rate": val_viol_rate, "best_val_violation_mean": val_viol_mean,
+            "best_val_violation_rate_degr": val_viol_degr,
             "test_rmse": test_rmse, "test_mae": test_mae, "test_nasa_score": test_nasa,
         })
 
@@ -166,12 +178,12 @@ def main(lambda_mono: float, seed: int):
         model_path = f"models/lstm_physics_lambda{lambda_mono}_seed{seed}.pt"
         torch.save(best_state, model_path)
         mlflow.log_artifact(model_path)
-
+        
         print(
             f"\nBest epoch {best_epoch} | test_rmse={test_rmse:.2f} | test_mae={test_mae:.2f} | "
-            f"nasa={test_nasa:.0f} | val_violations={val_viol_rate:.1%}"
+            f"nasa={test_nasa:.0f} | val_violations={val_viol_rate:.1%} | "
+            f"degr_violations={val_viol_degr:.1%}"
         )
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
