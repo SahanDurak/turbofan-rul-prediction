@@ -85,4 +85,47 @@ def make_test_sequences(
             X_list.append(np.vstack([padding, features]))
 
     return np.array(X_list, dtype=np.float32)
-    
+
+
+def make_train_pairs(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    scaler: StandardScaler,
+    seq_len: int = 30,
+    rul_clip: int = 125,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build pairs of consecutive windows (t, t+1) from the same engine.
+
+    Used by the physics-aware loss: the predicted RUL for window t+1
+    must not be higher than for window t (an engine cannot heal itself).
+
+    Returns:
+        X_t:    windows ending at cycle t,   shape (n, seq_len, n_features)
+        X_next: windows ending at cycle t+1, shape (n, seq_len, n_features)
+        y_t:    RUL at cycle t,   shape (n,)
+        y_next: RUL at cycle t+1, shape (n,)
+    """
+    X_t, X_next, y_t, y_next = [], [], [], []
+
+    for engine_id, group in df.groupby("engine_id"):
+        group = group.sort_values("cycle")
+        features = scaler.transform(group[feature_cols].values)
+        rul = np.minimum(group["rul"].values, rul_clip)
+
+        # Need seq_len + 1 cycles to form at least one pair
+        if len(group) < seq_len + 1:
+            continue
+
+        for start in range(len(group) - seq_len):
+            end = start + seq_len
+            X_t.append(features[start:end])
+            X_next.append(features[start + 1:end + 1])
+            y_t.append(rul[end - 1])
+            y_next.append(rul[end])
+
+    return (
+        np.array(X_t, dtype=np.float32),
+        np.array(X_next, dtype=np.float32),
+        np.array(y_t, dtype=np.float32),
+        np.array(y_next, dtype=np.float32),
+    )
